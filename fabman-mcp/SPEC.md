@@ -3,9 +3,20 @@
 An MCP server over Fabman and Ecomail, so the FabLab team can ask Claude "who has a JIC membership tomorrow" or
 "tag the non-members in Ecomail" without one-off scripts and without API keys on anyone's laptop.
 
-Status: spec only, nothing built. Written 2026-11-12 after a month of doing the same jobs by hand: the ADŘ
+Status: phase 1 is built in this folder (see README.md), not deployed yet. Written 2026-11-12 after a month of doing the same jobs by hand: the ADŘ
 graduates report, the non-member campaign (tagging 415 contacts, segment, draft), the Made in FabLab reports and
 the JIC power-outage notice to 141 members.
+
+<br>
+
+# PHASES
+
+1. **Read-only, shared token.** The aggregate tools below, one long random token in the `Authorization` header,
+   Claude Code only. A leaked token shows counts, nothing about a person. Decided 2026-11-12: no OAuth while testing.
+2. **Sign-in and writes.** OAuth through the team's Microsoft accounts (fablabbrno.cz is on Office 365; claude.ai
+   connectors register themselves by Dynamic Client Registration, a static header is beta there), a server-side
+   allowlist of who may read and who may write, then the write tools and the signed export link. No write tool
+   ships on the shared token.
 
 <br>
 
@@ -21,8 +32,9 @@ visited the workshop on a given day must not reach it. Three layers, each of whi
    `microsoft/presidio` packages from PyPI, pinned) before it leaves the server. A hit is masked with
    `presidio-anonymizer` and logged as an allowlist bug, field name only, never the value. If the analyzer fails or
    times out, the response is not sent (fail closed). Pattern recognisers (e-mail, phone, IBAN, IP) are reliable;
-   the default name model is English and misses Czech names, so it is a net, not the gate. A Czech name list
-   (first names from Fabman, refreshed with the cache) can be added as a deny-list recogniser.
+   the default name model is English and misses Czech names, so it is a net, not the gate. Built: every Fabman
+   member's first and last name is a deny-list recogniser, rebuilt with the cache, with the small multilingual
+   `xx_ent_wiki_sm` model behind it. Package and machine names are a vocabulary the name check skips.
 3. **Out of band when data is really needed.** Phone numbers for an SMS round, a CSV for a mailing: the tool
    returns a count and a signed download link (single use, 15 minutes, `SECRET_KEY` HMAC like the project-story
    opt-out). The person opens it in the browser; the file never passes through the model.
@@ -34,7 +46,7 @@ from claude.ai or the phone, which is why the gate lives on the server.
 
 # TOOLS
 
-Read, aggregates only:
+Read, aggregates only (phase 1, built - `list_resources` was added, campaign stats stay with the Ecomail MCP):
 
 | Tool | Returns |
 |---|---|
@@ -42,10 +54,9 @@ Read, aggregates only:
 | `members_with_package(packages, on_date)` | count per package, count with e-mail / phone, overlap |
 | `activity(resources or category, from, to)` | sessions, unique members, hours, by machine and week |
 | `package_cohort(package, exclude_since)` | the ADŘ-style funnel: came after, last year, last 3 months, active package |
-| `ecomail_list_segments(list_id)` | Fabman-based status counts (active / inactive / non-member, visited in a year) |
-| `ecomail_campaign(campaign_id)` | stats from Ecomail, as the Ecomail MCP returns them |
+| `newsletter_segments` | Fabman-based status counts (active / inactive / non-member, visited in a year) |
 
-Write, always two steps - a call without `confirm` is a dry run that returns the count and a preview, a call with
+Write (phase 2), always two steps - a call without `confirm` is a dry run that returns the count and a preview, a call with
 `confirm=<token from the dry run>` acts. The token expires in 10 minutes and is bound to the exact selection:
 
 | Tool | Does |
@@ -70,19 +81,20 @@ window for an hour. Ecomail list reads page by 1 000.
 
 # HOSTING AND ACCESS
 
-A Railway service of its own in `fablab-courses-bridge`, root `/mcp`, secrets as `${{fablab-scheduler.X}}`
+A Railway service of its own in `fablab-courses-bridge`, root `/fabman-mcp` (not `/mcp` - a folder of that name
+shadows the `mcp` Python package), secrets as `${{fablab-scheduler.X}}`
 references like `stories/`. Streamable HTTP transport.
 
-Access: only the FabLab team. To verify before building: what claude.ai custom connectors accept (OAuth vs a
-bearer token) and whether Claude Code can use the same endpoint. Every call is written to an audit log: tool,
+Access: only the FabLab team, by the phases above. Every call is written to an audit log: tool,
 caller, counts, confirm token - no personal data.
 
 <br>
 
 # OPEN QUESTIONS
 
-- Auth flow for the claude.ai connector (see above).
+- Phase 2: who registers the app in Microsoft Entra, and who is on the write allowlist besides Jan.
 - Does `send_notice` need a hard cap (e.g. 300 recipients) beyond the confirm step?
-- Czech name recogniser: Fabman first names as a deny-list, or a Czech NER model?
+- Machines without power metering (Speedy 300 on JIC) report all time as idle, so "active minutes" is 0 for
+  them - `stories/` asks only after 20 active minutes and therefore never asks JIC laser users.
 - The `data-privacy-stack/presidio` repository was suggested; not checked - use the official packages unless it
   turns out to add something specific.
