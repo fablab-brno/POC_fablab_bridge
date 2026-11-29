@@ -67,3 +67,38 @@ Bridge:
 * PROJECT_STORIES_PUBLIC_URL: base of the opt-out link, default `https://$RAILWAY_PUBLIC_DOMAIN`
 
 Template merge tags: `*|NA_STROJI|*`, `*|ON_MACHINE|*`, `*|FIRST_NAME|*`, `*|RESOURCE|*`, `*|USED_ON|*`, `*|DURATION_MINUTES|*`, `*|FORM_URL|*`, `*|OPT_OUT_URL|*`.
+
+<br>
+
+# WEEKLY REPORT
+
+`SCHEDULED_TASK=usage_report` (**usage_report.py**) sends one email every Monday at 8:00 Prague time about last
+week (Monday to Sunday). First acquisition: people checked in on a Tour and on První projekty in Reenio (counted by
+service and reservation state, nobody's details are read) and trainings completed in Fabman (introduction and
+machine trainings, ClassMarker writes them there). Then machine usage: hours and sessions per machine category and per machine, and how many people used them,
+split by Fabman packages into paying members, lecturers, the team and everybody else. **Numbers only** - no name, e-mail or
+member id, because it goes to people outside Fabman. Machines are the ones in **machines.py**; doors and test
+devices are left out. A session longer than `REPORT_MAX_SESSION_HOURS` was left logged in and is counted, not
+added to the hours.
+
+It runs as a Railway cron service of its own with the same root `stories/`, schedule `0 6,7 * * 1` (UTC), start
+command `python run.py`. Only the run that lands on 8:00 in Prague sends.
+
+* FABMAN_API_KEY, ECOMAIL_API_KEY: references to the bridge / scheduler variables
+* SCHEDULED_TASK: `usage_report`
+* REPORT_RECIPIENTS: comma separated e-mail addresses
+* REPORT_FROM_EMAIL: a sender verified in Ecomail (the bridge's `MAIL_USERNAME`)
+* REPORT_FROM_NAME: default `FabLab Robot`
+* REPORT_MEMBER_PACKAGES: package ids of paid memberships (Mistr, Učedník, Tovaryš, Jednodenní přístup)
+* REPORT_INTERNAL_PACKAGES: package ids of the team (wins over a paid package)
+* REPORT_LECTOR_MEMBERS: member ids of lecturers who log in for members' projects (counted as member usage)
+* REENIO_API_KEY: the Reenio admin key (same value as on `metrics` in fablab-metrics)
+* REPORT_TOUR_SERVICES: Reenio `service id:label` pairs, e.g. `38280:JIC,50516:KUMST,43587:EN`
+* REPORT_FIRST_PROJECT_SERVICES: same for První projekty, e.g. `39407:CNC frézování`
+* REPORT_REENIO_DONE_STATE: Reenio reservation state "odbaveno", default 4; state 0 (nobody marked the
+  reservation) is listed in the notes
+* REPORT_INTRO_COURSES: Fabman training course ids of the introduction (2382, 2539); the rest are machine trainings
+* REPORT_MAX_SESSION_HOURS: default 12
+* REPORT_SEND_HOUR: default 8; `any` sends on every run (tests)
+* REPORT_DRY_RUN: default `true` - log the subject only
+* REPORT_HTML_OUT: write the email to this file instead of sending (local test)

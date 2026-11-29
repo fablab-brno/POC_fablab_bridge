@@ -1,6 +1,7 @@
 import os
 
 from project_stories import check_project_stories, list_resources
+from usage_report import usage_report
 
 
 def run_scheduled_task():
@@ -12,6 +13,9 @@ def run_scheduled_task():
 
     elif task == "list_resources":
         list_resources()
+
+    elif task == "usage_report":
+        usage_report()
 
     else:
         print(f'UNKNOWN TASK {task}')
