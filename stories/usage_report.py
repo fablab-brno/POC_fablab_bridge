@@ -44,9 +44,10 @@ HTML_OUT = os.getenv("REPORT_HTML_OUT")
 # service and state - nobody's name or contact is read out of the response.
 REENIO_API_URL = os.getenv("REENIO_API_URL", "https://reenio.cz/cs/api/v1/admin")
 REENIO_API_KEY = os.getenv("REENIO_API_KEY")
-# Reenio reservation state "odbaveno" (checked in)
+# Reenio reservation states (manual.reenio.cz, API): 0 nová, 1 potvrzená, 2 stornovaná, 3 neproběhla, 4 proběhla,
+# 5 nedorazil, 6 schválená, 100-109 user defined. Checking a visitor in sets "proběhla".
 REENIO_DONE_STATE = int(os.getenv("REPORT_REENIO_DONE_STATE", "4"))
-# a reservation nobody marked after the event (neither checked in nor no-show)
+# "nová" - a reservation nobody marked after the event (neither checked in nor no-show)
 REENIO_NEW_STATE = 0
 # "service id:label" pairs, e.g. 38280:Tour JIC,50516:Tour KUMST,43587:Tour EN
 TOUR_SERVICES = dict(
@@ -283,10 +284,10 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
 
     days = " · ".join(f'{WEEKDAYS[d]} {h(data["by_day"].get(d, 0.0))}' for d in range(7))
 
-    notes = ['Tour a První projekty: odbavení v Reeniu. Školení: datum absolvování ve Fabmanu.']
+    notes = ['Tour a První projekty: rezervace ve stavu „proběhla“ v Reeniu. Školení: datum absolvování ve Fabmanu.']
 
     if acq["unchecked"]:
-        notes.append("V Reeniu zůstalo neodbaveno (rezervace bez stavu): " + ", ".join(
+        notes.append("V Reeniu zůstalo ve stavu „nová“ (nikdo neodbavil): " + ", ".join(
             f'{html.escape(label)} {n}' for label, n in acq["unchecked"]) + " - v číslech výše to není.")
 
     notes += [

@@ -95,8 +95,8 @@ command `python run.py`. Only the run that lands on 8:00 in Prague sends.
 * REENIO_API_KEY: the Reenio admin key (same value as on `metrics` in fablab-metrics)
 * REPORT_TOUR_SERVICES: Reenio `service id:label` pairs, e.g. `38280:JIC,50516:KUMST,43587:EN`
 * REPORT_FIRST_PROJECT_SERVICES: same for První projekty, e.g. `39407:CNC frézování`
-* REPORT_REENIO_DONE_STATE: Reenio reservation state "odbaveno", default 4; state 0 (nobody marked the
-  reservation) is listed in the notes
+* REPORT_REENIO_DONE_STATE: Reenio reservation state counted as checked in, default 4 "proběhla" (states in the
+  Reenio manual, Integrace a aplikace > API); state 0 "nová" (nobody marked it) is listed in the notes
 * REPORT_INTRO_COURSES: Fabman training course ids of the introduction (2382, 2539); the rest are machine trainings
 * REPORT_MAX_SESSION_HOURS: default 12
 * REPORT_SEND_HOUR: default 8; `any` sends on every run (tests)
