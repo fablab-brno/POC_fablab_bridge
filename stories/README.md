@@ -113,3 +113,47 @@ command `python run.py`. Only the run that lands on 8:00 in Prague sends.
 * REPORT_SEND_HOUR: default 8; `any` sends on every run (tests)
 * REPORT_DRY_RUN: default `true` - log the subject only
 * REPORT_HTML_OUT: write the email to this file instead of sending (local test)
+
+<br>
+
+# REMINDERS
+
+`SCHEDULED_TASK=reminders` (**reminders.py**) sends reminder emails once a day to people who came close to FabLab but
+did not become members:
+
+* **Tour** - `REMINDERS_TOUR_DAYS` (default 3, 10, 30) days after someone's first checked-in Tour in Reenio, if they
+  hold no paid package since.
+* **Registration** - `REMINDERS_REGISTRATION_DAYS` (default 3, 10) days after a Fabman account was created, if it
+  never held a paid package. Whoever was on a Tour lately gets the Tour series instead, never both.
+
+Each email is an Ecomail transactional template (`/transactional/send-template`), one person at a time - no Ecomail
+lists or automations; texts are edited in Ecomail. A step goes out on its day only, so the scheduler keeps no record of
+what it sent. Before every email it checks Fabman again, so nobody who paid gets one. Skipped: the team and lecturers,
+people without an e-mail, anyone unsubscribed, complained or hard-bounced in the newsletter list
+(`REMINDERS_NEWSLETTER_LIST_ID`, default 9), and anyone who used the opt-out link.
+
+The opt-out link (`*|OPT_OUT_URL|*` in the templates) leads to the bridge, `/reminders/opt-out`, signed with the
+bridge's `SECRET_KEY`. Tour visitors often have no Fabman account, so the opt-out is kept in Postgres (table
+`reminder_opt_outs`, a SHA-256 of the address, never the address itself). One opt-out stops both series. The log
+carries counts only.
+
+Railway cron service with root `stories/`, schedule `0 8,9 * * *` (UTC), start command `python run.py`. Only the run
+that lands on `REMINDERS_SEND_HOUR` (default 10) in Prague sends.
+
+* FABMAN_API_KEY, ECOMAIL_API_KEY, REENIO_API_KEY: references to the other services
+* DATABASE_URL: reference to the Postgres service (the bridge needs it too)
+* REMINDERS_LINK_SECRET: reference to the bridge's `SECRET_KEY`
+* REMINDERS_OPT_OUT_URL: default `https://pocfablabbridge-production.up.railway.app/reminders/opt-out`
+* REPORT_TOUR_SERVICES (or REMINDERS_TOUR_SERVICES), REPORT_MEMBER_PACKAGES, REPORT_INTERNAL_PACKAGES,
+  REPORT_LECTOR_MEMBERS: same values as on the weekly report
+* REMINDERS_TOUR_TEMPLATES / REMINDERS_REGISTRATION_TEMPLATES: Ecomail template ids, comma separated, one per step;
+  a step without one is skipped, so a series can go live one email at a time
+* REMINDERS_TOUR_SUBJECTS / REMINDERS_REGISTRATION_SUBJECTS: subjects separated by `|`
+* REMINDERS_FROM_EMAIL / REMINDERS_FROM_NAME / REMINDERS_REPLY_TO: default `info@fablabbrno.cz`, `FabLab Brno`
+* REMINDERS_SEND_HOUR: default 10; `any` runs on every run (tests)
+* REMINDERS_DRY_RUN: default `true` - log who would get which email, as counts
+* REMINDERS_TEST_EMAIL: one email per step goes to this address instead, with a real person's merge tags; its opt-out
+  link switches off the test address
+
+Template merge tags: `*|OPT_OUT_URL|*` (both series), `*|TOUR_PLACE|*`, `*|TOUR_DATE|*`, `*|HAS_ACCOUNT|*` ("ano" or
+empty) for the Tour series, `*|FIRST_NAME|*` for both.

@@ -1,6 +1,7 @@
 import os
 
 from project_stories import check_project_stories, list_resources
+from reminders import reminders
 from usage_report import usage_report
 
 
@@ -16,6 +17,9 @@ def run_scheduled_task():
 
     elif task == "usage_report":
         usage_report()
+
+    elif task == "reminders":
+        reminders()
 
     else:
         print(f'UNKNOWN TASK {task}')

@@ -52,3 +52,6 @@ PROJECT_STORIES_FORM_URL = os.getenv("PROJECT_STORIES_FORM_URL", "https://forms.
 PROJECT_STORIES_PUBLIC_URL = os.getenv("PROJECT_STORIES_PUBLIC_URL") or f'https://{os.getenv("RAILWAY_PUBLIC_DOMAIN")}'
 # Fabman member metadata flag: the member clicked the opt-out link, the scheduler never asks again.
 PROJECT_STORIES_OPT_OUT_KEY = "project_stories_opt_out"
+
+# Reminder emails (stories/reminders.py): opt-outs are stored in this Postgres (table reminder_opt_outs).
+DATABASE_URL = os.getenv("DATABASE_URL")
