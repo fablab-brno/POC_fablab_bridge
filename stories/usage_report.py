@@ -4,15 +4,16 @@ Weekly FabLab report - numbers only, sent to a few people through Ecomail.
 First acquisition: a funnel over the last REPORT_FUNNEL_WEEKS weeks - people checked in on a Tour (Reenio), how many
 of them have a Fabman account and how many bought a paid package since the Tour. The Tour visitor's e-mail is read from
 Reenio only to find them in Fabman, in memory; the email carries the three counts. Then last week's people checked in
-on a Tour and on První projekty (Reenio) and trainings completed (Fabman).
+on a Tour and on První projekty (Reenio) and machine trainings completed (Fabman), and paid memberships: members
+holding each kind of paid package (Učedník, Mistr, Tovaryš) at the end of the week, how many joined and left during
+it, and day passes sold.
 Then usage: every Monday morning it reads last week's machine sessions (Monday to Sunday, Prague time) from Fabman and sends
 one email: hours and sessions per machine category and per machine, and how many people used them, split by
-Fabman packages into paying members, lecturers, the team and everybody else (partners, academies). The email never carries a name, an e-mail
-address or a member id - it goes to people outside Fabman and sits in their mailboxes.
+Fabman packages into paying members, the team with lecturers and everybody else (partners, academies). The email never
+carries a name, an e-mail address or a member id - it goes to people outside Fabman and sits in their mailboxes.
 
-Lecturers (REPORT_LECTOR_MEMBERS, member ids) log in for the members they teach, so their time counts as member
-usage and is shown as its own line. Paying members hold one of REPORT_MEMBER_PACKAGES, the team one of
-REPORT_INTERNAL_PACKAGES; a team member who also pays is counted as the team.
+Paying members hold one of REPORT_MEMBER_PACKAGES, the team one of REPORT_INTERNAL_PACKAGES; a team member who also
+pays is counted as the team, and so are lecturers (REPORT_LECTOR_MEMBERS, member ids).
 """
 import html
 import os
@@ -33,7 +34,9 @@ FROM_NAME = os.getenv("REPORT_FROM_NAME", "FabLab Robot")
 MEMBER_PACKAGES = set(env_ids("REPORT_MEMBER_PACKAGES"))
 INTERNAL_PACKAGES = set(env_ids("REPORT_INTERNAL_PACKAGES"))
 LECTOR_MEMBERS = set(env_ids("REPORT_LECTOR_MEMBERS"))
-# A session longer than this was left logged in (power cut, forgotten logout) - counted, but not in the hours.
+# A session longer than this in which the machine worked less than half the time was left logged in (power cut,
+# forgotten logout) - counted, but not in the hours. A long session the machine worked through (a 25 h print on the
+# XL) is a real job and counts in full. Machines that report no work (Speedy lasers) show all of it as idle.
 MAX_SESSION_HOURS = float(os.getenv("REPORT_MAX_SESSION_HOURS", "12"))
 # Monday at this hour (Prague); the cron runs at 6:00 and 7:00 UTC and only the run on this hour sends.
 # "any" sends on every run (tests).
@@ -73,9 +76,19 @@ ACCENT, ACCENT_SOFT = "#e4032e", "#ee9aab"
 UP, DOWN = "#1a7f37", "#e4032e"
 FONT = "Arial,Helvetica,sans-serif"
 
-GROUPS = ("member", "lector", "internal", "other")
-GROUP_LABELS = {"member": "Platící členové", "lector": "Lektoři *", "internal": "Tým",
-                "other": "Partneři, akademie a ostatní"}
+GROUPS = ("member", "internal", "other")
+GROUP_LABELS = {"member": "Platící členové", "internal": "Tým a lektoři", "other": "Partneři, akademie a ostatní"}
+# Paid packages are grouped by the first word of their Fabman name ("Mistr FabLab KUMST" -> Mistr), except Učedník,
+# which keeps its place ("Učedník FabLab JIC" -> Učedník JIC). Shown in this order, anything else after it.
+MEMBERSHIP_ORDER = ["Učedník JIC", "Učedník KUMST", "Učedník JIC & KUMST", "Mistr", "Tovaryš"]
+DAY_PASS = "Jednodenní"
+
+
+def membership_kind(name: str) -> str:
+    if name.startswith("Učedník"):
+        return " ".join(name.replace("FabLab", "").split())
+
+    return (name.split() or ["?"])[0]
 CATEGORY_LABELS = {
     "3d_scanner": "3D skener", "3d_printer": "3D tiskárny", "laser": "Lasery", "cnc_mill": "CNC frézky",
     "cnc_lathe": "CNC soustruh", "vinyl_cutter": "Řezací plotry", "sewing_machine": "Šicí stroje",
@@ -117,7 +130,7 @@ def member_groups(members: List[Dict]) -> Dict[int, List[Tuple[str, str, str]]]:
 
 def group_on(groups: Dict[int, List[Tuple[str, str, str]]], member_id: int, day: str) -> str:
     if member_id in LECTOR_MEMBERS:
-        return "lector"
+        return "internal"
 
     held = {g for g, start, until in groups.get(member_id, []) if start <= day and (until is None or until >= day)}
 
@@ -130,9 +143,11 @@ def empty_stats() -> Dict:
 
 
 def collect(start: datetime, end: datetime, groups: Dict, names: Dict[int, str]) -> Dict:
+    # Fabman matches the window on when a session ended; reading two days past the week catches a print started on
+    # Sunday that finished on Monday, and sessions that started before the week are dropped below
     logs = fabman_get_all("/resource-logs", {
         "type": "allowed", "status": "complete", "order": "asc",
-        "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "until": end.strftime("%Y-%m-%dT%H:%M:%SZ")
+        "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "until": (end + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
     })
 
     total, by_cat, by_machine = empty_stats(), defaultdict(empty_stats), defaultdict(empty_stats)
@@ -146,14 +161,20 @@ def collect(start: datetime, end: datetime, groups: Dict, names: Dict[int, str])
             continue
 
         started, stopped = parse_dt(lg["createdAt"]), parse_dt(lg["stoppedAt"])
-        lasted = (stopped - started).total_seconds()
 
-        if lasted > MAX_SESSION_HOURS * 3600:
+        # A session belongs to the week it started in
+        if not start <= started < end:
+            continue
+
+        lasted = (stopped - started).total_seconds()
+        busy = max(lasted - (lg.get("idleDurationSeconds") or 0), 0)
+
+        if lasted > MAX_SESSION_HOURS * 3600 and busy < lasted / 2:
             left_on += 1
             continue
 
         hours = lasted / 3600
-        active = max(lasted - (lg.get("idleDurationSeconds") or 0), 0) / 3600
+        active = busy / 3600
         local_start = started.astimezone(PRAGUE)
         group = group_on(groups, member, local_start.date().isoformat())
         by_day[local_start.weekday()] += hours
@@ -281,6 +302,47 @@ def trainings(members: List[Dict], courses: Dict[int, str], start: datetime, end
                 out[t["trainingCourse"]] += 1
 
     return out
+
+
+def memberships(members: List[Dict], packages: Dict[int, str], start: datetime, end: datetime) -> Dict:
+    """
+    Per kind of paid membership: members holding it on the week's last day, of them new (not holding it the day
+    before the week) and members who held it the day before the week and no longer do. Day passes are counted as
+    sold in the week instead. Mistr and Tovaryš are one kind across JIC and KUMST; Učedník is split by place.
+    """
+    before = (start - timedelta(days=1)).astimezone(PRAGUE).date().isoformat()
+    first = start.astimezone(PRAGUE).date().isoformat()
+    last = (end - timedelta(seconds=1)).astimezone(PRAGUE).date().isoformat()
+    held_end, held_before = defaultdict(set), defaultdict(set)
+    day_passes = 0
+
+    for m in members:
+        for mp in (m.get("_embedded") or {}).get("memberPackages") or []:
+            if mp["package"] not in MEMBER_PACKAGES:
+                continue
+
+            kind = membership_kind(packages.get(mp["package"]) or "?")
+            since, until = mp["fromDate"], mp.get("untilDate")
+
+            if kind == DAY_PASS:
+                day_passes += first <= since <= last
+                continue
+
+            if since <= last and (until is None or until >= last):
+                held_end[kind].add(m["id"])
+            if since <= before and (until is None or until >= before):
+                held_before[kind].add(m["id"])
+
+    kinds = [k for k in MEMBERSHIP_ORDER if k in held_end or k in held_before] \
+        + sorted(k for k in set(held_end) | set(held_before) if k not in MEMBERSHIP_ORDER)
+
+    return {
+        "kinds": [(k, len(held_end[k]), len(held_end[k] - held_before[k]), len(held_before[k] - held_end[k]))
+                  for k in kinds],
+        "total": len(set().union(*held_end.values())) if held_end else 0,
+        "total_before": len(set().union(*held_before.values())) if held_before else 0,
+        "day_passes": day_passes,
+    }
 
 
 def acquisition(members: List[Dict], courses: Dict[int, str], reservations: List[Dict], start: datetime,
@@ -431,7 +493,7 @@ def heading(text: str, note: str = "") -> str:
 
 
 def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict, acq_prev: Dict,
-           fun: Dict) -> Tuple[str, str]:
+           fun: Dict, mem: Dict, mem_prev: Dict) -> Tuple[str, str]:
     t, p = data["total"], previous["total"]
     first, last = start.astimezone(PRAGUE), (end - timedelta(seconds=1)).astimezone(PRAGUE)
     span = f'{first.day}. {first.month}. – {last.day}. {last.month}. {last.year}'
@@ -452,17 +514,24 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
     trained = ", ".join(f'{html.escape(name.split(" (")[0])} {n}' for name, n in acq["machine_trainings"])
     week_rows = [(f'Tour {html.escape(label)}', n, str(n), "") for label, n in acq["tours"]]
     week_rows += [(f'První projekty – {html.escape(label)}', n, str(n), "") for label, n in acq["first_projects"]]
-    week_rows += [("Úvodní školení", acq["intro"], str(acq["intro"]), ""),
-                  ("Školení na stroje", machine_trainings, str(machine_trainings), trained)]
+    week_rows.append(("Školení na stroje", machine_trainings, str(machine_trainings), trained))
+
+    member_rows = [(html.escape(kind), n, str(n),
+                    f'<span style="color:{UP if joined else MUTED}">přibylo {joined}</span> · '
+                    f'<span style="color:{DOWN if left else MUTED}">ubylo {left}</span>')
+                   for kind, n, joined, left in mem["kinds"]]
+    day_passes = f'Jednodenní přístup: <b>{mem["day_passes"]}</b> prodaných ' \
+                 f'<span style="color:{MUTED}">(týden předtím {mem_prev["day_passes"]})</span>'
+    member_note = f'Aktivní placená členství k {last.day}. {last.month}. – celkem {mem["total"]} lidí ' \
+                  f'(týden předtím {mem["total_before"]}).'
 
     group_rows = [(GROUP_LABELS[g], t[f'{g}_hours'], h(t[f'{g}_hours']), f'{len(t[f"{g}_people"])} lidí')
                   for g in GROUPS]
 
     cats = sorted(data["by_cat"].items(), key=lambda kv: -kv[1]["hours"])
     cat_rows = [(html.escape(CATEGORY_LABELS.get(c, c)), s["hours"], h(s["hours"]),
-                 f'{s["sessions"]} sezení · {len(s["people"])} lidí · členové a lektoři '
-                 f'{h(s["member_hours"] + s["lector_hours"])} · tým {h(s["internal_hours"])} · ostatní '
-                 f'{h(s["other_hours"])}') for c, s in cats]
+                 f'{s["sessions"]} sezení · {len(s["people"])} lidí · členové {h(s["member_hours"])} · '
+                 f'tým a lektoři {h(s["internal_hours"])} · ostatní {h(s["other_hours"])}') for c, s in cats]
 
     machines = sorted(data["by_machine"].items(), key=lambda kv: -kv[1]["hours"])
     machine_rows = [[html.escape(data["names"].get(r, str(r))), str(s["sessions"]), str(len(s["people"])),
@@ -481,14 +550,16 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
             f'{html.escape(label)} {n}' for label, n in acq["unchecked"]) + " – v číslech výše to není.")
 
     notes += [
-        '* Lektoři (např. První projekty CNC) se do Fabmanu přihlašují za projekty členů, proto se jejich čas '
-        'počítá jako využití členy.',
+        'Členství: placené balíčky ve Fabmanu; Mistr a Tovaryš za JIC i KUMST dohromady. „Přibylo“ jsou lidé, kteří ho na začátku '
+        'týdne neměli, „ubylo“ lidé, kteří ho měli a na konci týdne už ne. Přechod mezi druhy se počítá u obou.',
+        'Lektoři se do Fabmanu přihlašují i za projekty členů, jejich čas je u týmu.',
         '„Přihlášeno“ je doba od přihlášení po odhlášení stroje. „Řezalo/tisklo“ je doba, kdy stroj podle '
         'Fabmanu pracoval. Lasery Speedy 300 a 400 a 3D skener práci Fabmanu nehlásí, mají tam 0.']
 
     if data["left_on"]:
-        notes.append(f'{data["left_on"]}× zůstal stroj přihlášený přes {MAX_SESSION_HOURS:g} h (zapomenuté '
-                     f'odhlášení, výpadek proudu) – v hodinách to není.')
+        notes.append(f'{data["left_on"]}× zůstal stroj přihlášený přes {MAX_SESSION_HOURS:g} h a většinu času '
+                     f'nepracoval (zapomenuté odhlášení, výpadek proudu) – v hodinách to není. Dlouhé tisky, při '
+                     f'kterých stroj pracoval, v hodinách jsou.')
 
     body = f'''<div style="background:#ffffff;padding:8px 0">
 <div style="font-family:{FONT};color:{INK};max-width:680px;margin:0 auto;line-height:1.4">
@@ -498,8 +569,11 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
 {tiles}
 {heading("Akvizice", funnel_note)}
 {funnel(fun)}
-{heading("Tento týden", "Odbavení v Reeniu a dokončená školení ve Fabmanu.")}
+{heading("Tento týden", "Odbavení v Reeniu a dokončená školení na stroje ve Fabmanu.")}
 {bar_rows(week_rows)}
+{heading("Placená členství", member_note)}
+{bar_rows(member_rows).replace("margin:6px 0 24px", "margin:6px 0 8px")}
+<p style="margin:0 0 28px;font-size:13px">{day_passes}</p>
 {heading("Využití strojů podle dní", f"{t['sessions']} sezení, přihlášeno {h(t['hours'])}.")}
 {day_chart(data["by_day"])}
 {heading("Kdo stroje používal", "Hodiny přihlášení, pod tím počet lidí.")}
@@ -552,7 +626,10 @@ def usage_report(now: datetime = None) -> None:
     acq = acquisition(members, courses, reservations, start, end)
     acq_prev = acquisition(members, courses, reservations, *report_week(now, 2))
     fun = tour_funnel(members, [r for r in reservations if parse_dt(r["start"]) >= end - timedelta(weeks=FUNNEL_WEEKS)])
-    subject, body = render(start, end, data, previous, acq, acq_prev, fun)
+    packages = {pk["id"]: pk.get("name") or "" for pk in fabman_get_all("/packages", {})}
+    mem = memberships(members, packages, start, end)
+    mem_prev = memberships(members, packages, *report_week(now, 2))
+    subject, body = render(start, end, data, previous, acq, acq_prev, fun, mem, mem_prev)
 
     print(f'Usage report: {subject} | {len(MEMBER_PACKAGES)} paid packages, {len(INTERNAL_PACKAGES)} team packages, '
           f'{len(LECTOR_MEMBERS)} lecturers | left on {data["left_on"]} | funnel {fun["tour"]} > '

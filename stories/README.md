@@ -78,11 +78,17 @@ no CSS charts). It opens with three tiles (people on a Tour, hours and people on
 before) and a funnel over the last `REPORT_FUNNEL_WEEKS` weeks: people checked in on a Tour -> of them with a Fabman
 account -> of them who started a paid package on or after their Tour. A person is the Reenio customer who booked;
 their e-mail is read from Reenio (`/customer/{id}`) only to find them in Fabman, in memory, and the email shows the
-three counts. Then last week: people checked in on a Tour and on První projekty in Reenio and trainings completed in
-Fabman (introduction and machine trainings, ClassMarker writes them there). Then machine usage: hours and sessions per machine category and per machine, and how many people used them,
-split by Fabman packages into paying members, lecturers, the team and everybody else. **Numbers only** - no name, e-mail or
+three counts. Then last week: people checked in on a Tour and on První projekty in Reenio and machine trainings
+completed in Fabman (ClassMarker writes them there). Then paid memberships: members holding each kind of paid package
+(Učedník JIC, Učedník KUMST, Učedník JIC & KUMST, then Mistr and Tovaryš with JIC and KUMST together - the first
+word of the Fabman name) on Sunday, how many joined and
+left during the week, and day passes (Jednodenní přístup) sold. Then machine usage: hours and sessions per machine
+category and per machine, and how many people used them, split by Fabman packages into paying members, the team with
+lecturers and everybody else. **Numbers only** - no name, e-mail or
 member id, because it goes to people outside Fabman. Machines are the ones in **machines.py**; doors and test
-devices are left out. A session longer than `REPORT_MAX_SESSION_HOURS` was left logged in and is counted, not
+devices are left out. A session belongs to the week it started in. A session longer than
+`REPORT_MAX_SESSION_HOURS` in which the machine worked less than half the time (Fabman idle time) was left logged
+in and is counted, not
 added to the hours.
 
 It runs as a Railway cron service of its own with the same root `stories/`, schedule `0 6,7 * * 1` (UTC), start
@@ -95,7 +101,7 @@ command `python run.py`. Only the run that lands on 8:00 in Prague sends.
 * REPORT_FROM_NAME: default `FabLab Robot`
 * REPORT_MEMBER_PACKAGES: package ids of paid memberships (Mistr, Učedník, Tovaryš, Jednodenní přístup)
 * REPORT_INTERNAL_PACKAGES: package ids of the team (wins over a paid package)
-* REPORT_LECTOR_MEMBERS: member ids of lecturers who log in for members' projects (counted as member usage)
+* REPORT_LECTOR_MEMBERS: member ids of lecturers who log in for members' projects (counted with the team)
 * REENIO_API_KEY: the Reenio admin key (same value as on `metrics` in fablab-metrics)
 * REPORT_TOUR_SERVICES: Reenio `service id:label` pairs, e.g. `38280:JIC,50516:KUMST,43587:EN`
 * REPORT_FIRST_PROJECT_SERVICES: same for První projekty, e.g. `39407:CNC frézování`
