@@ -66,10 +66,12 @@ INTRO_COURSES = set(env_ids("REPORT_INTRO_COURSES"))
 # The funnel follows people checked in on a Tour in this many weeks before the report week's end
 FUNNEL_WEEKS = int(os.getenv("REPORT_FUNNEL_WEEKS", "8"))
 
-# Email colours (inline styles - email clients drop <style> blocks and never run scripts)
-INK, MUTED, LINE, TRACK = "#1a1a1a", "#666666", "#e4e4e4", "#f1f1f1"
-ACCENT, ACCENT_SOFT = "#1f5fbf", "#8fb3e8"
-UP, DOWN = "#1a7f37", "#b42318"
+# Email colours and font from the FabLab Brno brand manual (brand.fablabbrno.cz): red E4032E, dark grey 3C3C3B,
+# Arial for e-mail. Inline styles - email clients drop <style> blocks and never run scripts.
+INK, MUTED, LINE, TRACK = "#3c3c3b", "#6f6f6e", "#e4e4e4", "#f2f2f2"
+ACCENT, ACCENT_SOFT = "#e4032e", "#ee9aab"
+UP, DOWN = "#1a7f37", "#e4032e"
+FONT = "Arial,Helvetica,sans-serif"
 
 GROUPS = ("member", "lector", "internal", "other")
 GROUP_LABELS = {"member": "Platící členové", "lector": "Lektoři *", "internal": "Tým",
@@ -385,9 +387,9 @@ def funnel(f: Dict) -> str:
     """
     Tour -> Fabman account -> paid package as bars narrowing to the right, each with its share of the Tour people.
     """
-    steps = [("Přišli na Tour", f["tour"], "", ACCENT),
-             ("Registrovali se ve Fabmanu", f["registered"], pct(f["registered"], f["tour"]), ACCENT),
-             ("Koupili si členství", f["paid"], pct(f["paid"], f["tour"]), UP)]
+    steps = [("Přišli na Tour", f["tour"], "", INK),
+             ("Registrovali se ve Fabmanu", f["registered"], pct(f["registered"], f["tour"]), ACCENT_SOFT),
+             ("Koupili si členství", f["paid"], pct(f["paid"], f["tour"]), ACCENT)]
     trs = "".join(
         f'<tr><td style="padding:4px 10px 4px 0;width:34%;font-size:13px;vertical-align:middle">{label}</td>'
         f'<td style="padding:4px 0;vertical-align:middle">{bar(n, f["tour"], colour, 22)}</td>'
@@ -489,7 +491,7 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
                      f'odhlášení, výpadek proudu) – v hodinách to není.')
 
     body = f'''<div style="background:#ffffff;padding:8px 0">
-<div style="font-family:Segoe UI,Arial,sans-serif;color:{INK};max-width:680px;margin:0 auto;line-height:1.4">
+<div style="font-family:{FONT};color:{INK};max-width:680px;margin:0 auto;line-height:1.4">
 <p style="margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:{ACCENT};font-weight:700">FabLab Brno</p>
 <h2 style="margin:0 0 2px;font-size:24px">Týden v dílně</h2>
 <p style="margin:0 0 20px;color:{MUTED}">{span}</p>
