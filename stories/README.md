@@ -73,9 +73,13 @@ Template merge tags: `*|NA_STROJI|*`, `*|ON_MACHINE|*`, `*|FIRST_NAME|*`, `*|RES
 # WEEKLY REPORT
 
 `SCHEDULED_TASK=usage_report` (**usage_report.py**) sends one email every Monday at 8:00 Prague time about last
-week (Monday to Sunday). First acquisition: people checked in on a Tour and on První projekty in Reenio (counted by
-service and reservation state, nobody's details are read) and trainings completed in Fabman (introduction and
-machine trainings, ClassMarker writes them there). Then machine usage: hours and sessions per machine category and per machine, and how many people used them,
+week (Monday to Sunday), drawn as tiles and bars built from tables (email clients run no scripts and Outlook draws
+no CSS charts). It opens with three tiles (people on a Tour, hours and people on machines, each against the week
+before) and a funnel over the last `REPORT_FUNNEL_WEEKS` weeks: people checked in on a Tour -> of them with a Fabman
+account -> of them who started a paid package on or after their Tour. A person is the Reenio customer who booked;
+their e-mail is read from Reenio (`/customer/{id}`) only to find them in Fabman, in memory, and the email shows the
+three counts. Then last week: people checked in on a Tour and on První projekty in Reenio and trainings completed in
+Fabman (introduction and machine trainings, ClassMarker writes them there). Then machine usage: hours and sessions per machine category and per machine, and how many people used them,
 split by Fabman packages into paying members, lecturers, the team and everybody else. **Numbers only** - no name, e-mail or
 member id, because it goes to people outside Fabman. Machines are the ones in **machines.py**; doors and test
 devices are left out. A session longer than `REPORT_MAX_SESSION_HOURS` was left logged in and is counted, not
@@ -98,6 +102,7 @@ command `python run.py`. Only the run that lands on 8:00 in Prague sends.
 * REPORT_REENIO_DONE_STATE: Reenio reservation state counted as checked in, default 4 "proběhla" (states in the
   Reenio manual, Integrace a aplikace > API); state 0 "nová" (nobody marked it) is listed in the notes
 * REPORT_INTRO_COURSES: Fabman training course ids of the introduction (2382, 2539); the rest are machine trainings
+* REPORT_FUNNEL_WEEKS: weeks of Tours the funnel follows, default 8
 * REPORT_MAX_SESSION_HOURS: default 12
 * REPORT_SEND_HOUR: default 8; `any` sends on every run (tests)
 * REPORT_DRY_RUN: default `true` - log the subject only

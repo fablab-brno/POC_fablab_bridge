@@ -1,7 +1,10 @@
 """
 Weekly FabLab report - numbers only, sent to a few people through Ecomail.
 
-First acquisition: people checked in on a Tour and on První projekty (Reenio) and trainings completed (Fabman).
+First acquisition: a funnel over the last REPORT_FUNNEL_WEEKS weeks - people checked in on a Tour (Reenio), how many
+of them have a Fabman account and how many bought a paid package since the Tour. The Tour visitor's e-mail is read from
+Reenio only to find them in Fabman, in memory; the email carries the three counts. Then last week's people checked in
+on a Tour and on První projekty (Reenio) and trainings completed (Fabman).
 Then usage: every Monday morning it reads last week's machine sessions (Monday to Sunday, Prague time) from Fabman and sends
 one email: hours and sessions per machine category and per machine, and how many people used them, split by
 Fabman packages into paying members, lecturers, the team and everybody else (partners, academies). The email never carries a name, an e-mail
@@ -60,6 +63,13 @@ FIRST_PROJECT_SERVICES = dict(
 )
 # Fabman training courses counted as the introduction (the rest are machine trainings)
 INTRO_COURSES = set(env_ids("REPORT_INTRO_COURSES"))
+# The funnel follows people checked in on a Tour in this many weeks before the report week's end
+FUNNEL_WEEKS = int(os.getenv("REPORT_FUNNEL_WEEKS", "8"))
+
+# Email colours (inline styles - email clients drop <style> blocks and never run scripts)
+INK, MUTED, LINE, TRACK = "#1a1a1a", "#666666", "#e4e4e4", "#f1f1f1"
+ACCENT, ACCENT_SOFT = "#1f5fbf", "#8fb3e8"
+UP, DOWN = "#1a7f37", "#b42318"
 
 GROUPS = ("member", "lector", "internal", "other")
 GROUP_LABELS = {"member": "Platící členové", "lector": "Lektoři *", "internal": "Tým",
@@ -158,42 +168,102 @@ def collect(start: datetime, end: datetime, groups: Dict, names: Dict[int, str])
             "names": names}
 
 
-def reenio_checked_in(start: datetime, end: datetime) -> Tuple[Dict[int, int], Dict[int, int]]:
+def reenio_get(url: str, params: Dict = None) -> Dict:
+    res = requests.get(url, params=params, headers={"Authorization": f'Bearer {REENIO_API_KEY}'})
+
+    if res.status_code != 200:
+        raise CustomError("Error during Reenio fetching", f'{res.status_code}')
+
+    return res.json()
+
+
+def reenio_reservations(start: datetime, end: datetime) -> List[Dict]:
     """
-    (checked in, left without a state) - service id -> people (reservation capacity) on the watched services, for
-    reservations starting in [start, end). Reenio pages with a nextPage URL.
+    Reservations on the watched services (Tours, První projekty) starting in [start, end). Reenio pages with a
+    nextPage URL.
     """
     services = {**TOUR_SERVICES, **FIRST_PROJECT_SERVICES}
-    out, open_ = defaultdict(int), defaultdict(int)
 
     if not services or not REENIO_API_KEY:
-        return out, open_
+        return []
 
     url = f'{REENIO_API_URL}/reservation'
     params = {"start": start.astimezone(PRAGUE).date().isoformat(),
               "end": (end.astimezone(PRAGUE) + timedelta(days=1)).date().isoformat(), "limit": 500}
+    out = []
 
     while url:
-        res = requests.get(url, params=params, headers={"Authorization": f'Bearer {REENIO_API_KEY}'})
-
-        if res.status_code != 200:
-            raise CustomError("Error during Reenio fetching", f'{res.status_code}')
-
-        body = res.json()
-
-        for r in body.get("list") or []:
-            if r.get("serviceId") not in services or not start <= parse_dt(r["start"]) < end:
-                continue
-
-            if r.get("state") == REENIO_DONE_STATE:
-                out[r["serviceId"]] += r.get("capacity") or 1
-            elif r.get("state") == REENIO_NEW_STATE:
-                open_[r["serviceId"]] += r.get("capacity") or 1
-
+        body = reenio_get(url, params)
+        out += [r for r in body.get("list") or []
+                if r.get("serviceId") in services and start <= parse_dt(r["start"]) < end]
         url = body.get("nextPage") if body.get("hasNextPage") else None
         params = None
 
+    return out
+
+
+def reenio_checked_in(reservations: List[Dict], start: datetime, end: datetime) -> Tuple[Dict[int, int], Dict[int, int]]:
+    """
+    (checked in, left without a state) - service id -> people (reservation capacity), for reservations starting in
+    [start, end).
+    """
+    out, open_ = defaultdict(int), defaultdict(int)
+
+    for r in reservations:
+        if not start <= parse_dt(r["start"]) < end:
+            continue
+
+        if r.get("state") == REENIO_DONE_STATE:
+            out[r["serviceId"]] += r.get("capacity") or 1
+        elif r.get("state") == REENIO_NEW_STATE:
+            open_[r["serviceId"]] += r.get("capacity") or 1
+
     return out, open_
+
+
+def tour_funnel(members: List[Dict], reservations: List[Dict]) -> Dict:
+    """
+    People checked in on a Tour in the reservations -> of them with a Fabman account -> of them who started a paid
+    package on or after the day of their first Tour. A person is the Reenio customer who booked; the e-mail from
+    their Reenio record is matched to Fabman (case-insensitive) and never leaves this function. Extra people on a
+    group reservation have no record of their own and are only counted.
+    """
+    first_tour, companions = {}, 0
+
+    for r in reservations:
+        customer = (r.get("customer") or {}).get("id")
+
+        if r.get("serviceId") not in TOUR_SERVICES or r.get("state") != REENIO_DONE_STATE or not customer:
+            continue
+
+        day = parse_dt(r["start"]).astimezone(PRAGUE).date().isoformat()
+        first_tour[customer] = min(day, first_tour.get(customer, day))
+        companions += max((r.get("capacity") or 1) - 1, 0)
+
+    by_email = {(m.get("emailAddress") or "").strip().lower(): m for m in members if m.get("emailAddress")}
+    registered = paid = no_email = 0
+
+    for customer, day in first_tour.items():
+        detail = reenio_get(f'{REENIO_API_URL}/customer/{customer}').get("detail") or {}
+        email = (detail.get("email") or "").strip().lower()
+
+        if not email:
+            no_email += 1
+            continue
+
+        member = by_email.get(email)
+
+        if not member:
+            continue
+
+        registered += 1
+        packages = (member.get("_embedded") or {}).get("memberPackages") or []
+
+        if any(mp["package"] in MEMBER_PACKAGES and mp["fromDate"] >= day for mp in packages):
+            paid += 1
+
+    return {"tour": len(first_tour), "registered": registered, "paid": paid, "companions": companions,
+            "no_email": no_email}
 
 
 def trainings(members: List[Dict], courses: Dict[int, str], start: datetime, end: datetime) -> Dict[int, int]:
@@ -211,8 +281,9 @@ def trainings(members: List[Dict], courses: Dict[int, str], start: datetime, end
     return out
 
 
-def acquisition(members: List[Dict], courses: Dict[int, str], start: datetime, end: datetime) -> Dict:
-    reenio, unchecked = reenio_checked_in(start, end)
+def acquisition(members: List[Dict], courses: Dict[int, str], reservations: List[Dict], start: datetime,
+                end: datetime) -> Dict:
+    reenio, unchecked = reenio_checked_in(reservations, start, end)
     done = trainings(members, courses, start, end)
 
     return {
@@ -231,19 +302,30 @@ def h(value: float) -> str:
     return f'{value:.1f}'.replace(".", ",") + " h"
 
 
-def change(now: float, before: float) -> str:
+def pct(part: float, whole: float) -> str:
+    return f'{round(part / whole * 100)} %' if whole else "–"
+
+
+def delta(now: float, before: float) -> str:
+    """
+    Week-on-week change as a small coloured line, empty when there is nothing to compare with.
+    """
     if not before:
-        return ""
+        return f'<span style="color:{MUTED}">minulý týden 0</span>' if now else ""
 
-    pct = round((now - before) / before * 100)
+    change = round((now - before) / before * 100)
+    colour = UP if change > 0 else DOWN if change < 0 else MUTED
+    arrow = "▲" if change > 0 else "▼" if change < 0 else "●"
 
-    return f' <span style="color:#666">({"+" if pct >= 0 else ""}{pct} % proti předchozímu týdnu)</span>'
+    return f'<span style="color:{colour}">{arrow} {"+" if change > 0 else ""}{change} %</span> ' \
+           f'<span style="color:{MUTED}">proti minulému týdnu</span>'
 
 
-TD = 'style="padding:6px 8px;border-bottom:1px solid #e4e4e4"'
-TDR = 'style="padding:6px 8px;border-bottom:1px solid #e4e4e4;text-align:right"'
+TD = f'style="padding:6px 8px;border-bottom:1px solid {LINE}"'
+TDR = f'style="padding:6px 8px;border-bottom:1px solid {LINE};text-align:right;white-space:nowrap"'
 TH = 'style="padding:6px 8px;border-bottom:2px solid #999;text-align:left;font-size:12px;color:#555"'
 THR = 'style="padding:6px 8px;border-bottom:2px solid #999;text-align:right;font-size:12px;color:#555"'
+GRID = 'role="presentation" width="100%" cellpadding="0" cellspacing="0"'
 
 
 def table(head: List[str], rows: List[List[str]]) -> str:
@@ -251,11 +333,103 @@ def table(head: List[str], rows: List[List[str]]) -> str:
     trs = "".join("<tr>" + "".join(f'<td {TD if i == 0 else TDR}>{c}</td>' for i, c in enumerate(r)) + "</tr>"
                   for r in rows)
 
-    return f'<table style="border-collapse:collapse;width:100%;font-size:14px;margin:8px 0 24px">' \
+    return f'<table {GRID} style="border-collapse:collapse;font-size:13px;margin:8px 0 24px">' \
            f'<tr>{th}</tr>{trs}</table>'
 
 
-def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict, acq_prev: Dict) -> Tuple[str, str]:
+def bar(value: float, top: float, colour: str = ACCENT, height: int = 14) -> str:
+    """
+    A horizontal bar as nested table cells - the one kind of bar Outlook, Gmail and Apple Mail all draw alike.
+    """
+    width = max(round(value / top * 100), 1) if top and value else 0
+    cell = f'height:{height}px;line-height:{height}px;font-size:1px'
+    fill = f'<td width="{width}%" style="background:{colour};{cell}">&nbsp;</td>' if width else ""
+    rest = f'<td style="background:{TRACK};{cell}">&nbsp;</td>' if width < 100 else ""
+
+    return f'<table {GRID} style="border-collapse:collapse"><tr>{fill}{rest}</tr></table>'
+
+
+def bar_rows(rows: List[Tuple[str, float, str, str]], colour: str = ACCENT) -> str:
+    """
+    (label, value, value as text, small note under the label) per row, bars scaled to the largest value.
+    """
+    top = max([v for _, v, _, _ in rows] or [0])
+    trs = "".join(
+        f'<tr><td style="padding:5px 10px 5px 0;width:34%;vertical-align:middle;font-size:13px">{label}'
+        + (f'<div style="font-size:11px;color:{MUTED}">{note}</div>' if note else "")
+        + f'</td><td style="padding:5px 0;vertical-align:middle">{bar(value, top, colour)}</td>'
+          f'<td style="padding:5px 0 5px 10px;width:70px;text-align:right;vertical-align:middle;font-size:13px;'
+          f'white-space:nowrap"><b>{shown}</b></td></tr>'
+        for label, value, shown, note in rows)
+
+    return f'<table {GRID} style="border-collapse:collapse;margin:6px 0 24px">{trs}</table>'
+
+
+def kpi_tiles(tiles: List[Tuple[str, str, str]]) -> str:
+    """
+    (label, big value, change line) tiles in one row.
+    """
+    width = round(100 / len(tiles))
+    tds = "".join(
+        f'<td width="{width}%" style="padding:0 {6 if i < len(tiles) - 1 else 0}px 0 {6 if i else 0}px;'
+        f'vertical-align:top"><div style="background:{TRACK};border-radius:8px;padding:12px 14px">'
+        f'<div style="font-size:12px;color:{MUTED}">{label}</div>'
+        f'<div style="font-size:26px;font-weight:700;color:{INK};margin:2px 0 4px">{value}</div>'
+        f'<div style="font-size:11px">{line}</div></div></td>'
+        for i, (label, value, line) in enumerate(tiles))
+
+    return f'<table {GRID} style="border-collapse:collapse;margin:0 0 28px"><tr>{tds}</tr></table>'
+
+
+def funnel(f: Dict) -> str:
+    """
+    Tour -> Fabman account -> paid package as bars narrowing to the right, each with its share of the Tour people.
+    """
+    steps = [("Přišli na Tour", f["tour"], "", ACCENT),
+             ("Registrovali se ve Fabmanu", f["registered"], pct(f["registered"], f["tour"]), ACCENT),
+             ("Koupili si členství", f["paid"], pct(f["paid"], f["tour"]), UP)]
+    trs = "".join(
+        f'<tr><td style="padding:4px 10px 4px 0;width:34%;font-size:13px;vertical-align:middle">{label}</td>'
+        f'<td style="padding:4px 0;vertical-align:middle">{bar(n, f["tour"], colour, 22)}</td>'
+        f'<td style="padding:4px 0 4px 10px;width:90px;text-align:right;vertical-align:middle;white-space:nowrap">'
+        f'<b style="font-size:16px">{n}</b>'
+        + (f' <span style="font-size:12px;color:{MUTED}">{share}</span>' if share else "") + '</td></tr>'
+        for label, n, share, colour in steps)
+
+    return f'<table {GRID} style="border-collapse:collapse;margin:6px 0 24px">{trs}</table>'
+
+
+def day_chart(by_day: Dict[int, float]) -> str:
+    """
+    Hours per weekday as columns; a column is a table cell with a height, which every email client respects.
+    """
+    tall = 70
+    top = max(list(by_day.values()) or [0])
+    cells, labels = [], []
+
+    for d in range(7):
+        value = by_day.get(d, 0.0)
+        filled = round(value / top * tall) if top else 0
+        column = f'<tr><td style="height:{filled}px;line-height:{filled}px;font-size:1px;' \
+                 f'background:{ACCENT if d < 5 else ACCENT_SOFT}">&nbsp;</td></tr>' if filled else ""
+        cells.append(
+            f'<td style="width:14%;padding:0 4px;vertical-align:bottom;text-align:center">'
+            f'<div style="font-size:11px;color:{MUTED};margin-bottom:2px">{h(value)[:-2]}</div>'
+            f'<table {GRID} style="border-collapse:collapse">{column}'
+            f'<tr><td style="height:2px;line-height:2px;font-size:1px;background:{LINE}">&nbsp;</td></tr></table></td>')
+        labels.append(f'<td style="padding:4px 4px 0;text-align:center;font-size:12px;color:{MUTED}">{WEEKDAYS[d]}</td>')
+
+    return f'<table {GRID} style="border-collapse:collapse;margin:6px 0 24px">' \
+           f'<tr>{"".join(cells)}</tr><tr>{"".join(labels)}</tr></table>'
+
+
+def heading(text: str, note: str = "") -> str:
+    return f'<h3 style="margin:0 0 2px;font-size:16px;color:{INK}">{text}</h3>' \
+           + (f'<p style="margin:0 0 6px;font-size:12px;color:{MUTED}">{note}</p>' if note else "")
+
+
+def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict, acq_prev: Dict,
+           fun: Dict) -> Tuple[str, str]:
     t, p = data["total"], previous["total"]
     first, last = start.astimezone(PRAGUE), (end - timedelta(seconds=1)).astimezone(PRAGUE)
     span = f'{first.day}. {first.month}. – {last.day}. {last.month}. {last.year}'
@@ -263,62 +437,77 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
     machine_trainings = sum(n for _, n in acq["machine_trainings"])
     subject = f'FabLab týden {span}: {tours} lidí na Tour, {h(t["hours"])} na strojích'
 
-    acq_rows = [[f'Tour - {html.escape(label)}', str(n)] for label, n in acq["tours"]]
-    acq_rows.append(["<b>Tour celkem</b>", f'<b>{tours}</b>'])
-    acq_rows.append(["Úvodní školení (Fabman)", str(acq["intro"])])
-    acq_rows.append(["Školení na stroje (Fabman)", str(machine_trainings)])
-    acq_rows += [[f'První projekty - {html.escape(label)}', str(n)] for label, n in acq["first_projects"]]
-    trained = " · ".join(f'{html.escape(name.split(" (")[0])} {n}' for name, n in acq["machine_trainings"])
+    since = (end - timedelta(weeks=FUNNEL_WEEKS)).astimezone(PRAGUE)
+    funnel_note = f'Lidé odbavení na Tour za posledních {FUNNEL_WEEKS} týdnů ({since.day}. {since.month}. – ' \
+                  f'{last.day}. {last.month}.) a kolik z nich už má účet ve Fabmanu a placené členství.'
 
-    groups = table(["", "Lidí", "Přihlášeno"], [
-        [GROUP_LABELS[g], str(len(t[f'{g}_people'])), h(t[f'{g}_hours'])] for g in GROUPS
+    tiles = kpi_tiles([
+        ("Lidí na Tour", str(tours), delta(tours, tours_prev)),
+        ("Hodin na strojích", h(t["hours"])[:-2], delta(t["hours"], p["hours"])),
+        ("Lidí na strojích", str(len(t["people"])), delta(len(t["people"]), len(p["people"]))),
     ])
 
+    trained = ", ".join(f'{html.escape(name.split(" (")[0])} {n}' for name, n in acq["machine_trainings"])
+    week_rows = [(f'Tour {html.escape(label)}', n, str(n), "") for label, n in acq["tours"]]
+    week_rows += [(f'První projekty – {html.escape(label)}', n, str(n), "") for label, n in acq["first_projects"]]
+    week_rows += [("Úvodní školení", acq["intro"], str(acq["intro"]), ""),
+                  ("Školení na stroje", machine_trainings, str(machine_trainings), trained)]
+
+    group_rows = [(GROUP_LABELS[g], t[f'{g}_hours'], h(t[f'{g}_hours']), f'{len(t[f"{g}_people"])} lidí')
+                  for g in GROUPS]
+
     cats = sorted(data["by_cat"].items(), key=lambda kv: -kv[1]["hours"])
-    cat_rows = [[html.escape(CATEGORY_LABELS.get(c, c)), str(s["sessions"]), str(len(s["people"])), h(s["hours"]),
-                 h(s["member_hours"] + s["lector_hours"]), h(s["internal_hours"]), h(s["other_hours"])] for c, s in cats]
+    cat_rows = [(html.escape(CATEGORY_LABELS.get(c, c)), s["hours"], h(s["hours"]),
+                 f'{s["sessions"]} sezení · {len(s["people"])} lidí · členové a lektoři '
+                 f'{h(s["member_hours"] + s["lector_hours"])} · tým {h(s["internal_hours"])} · ostatní '
+                 f'{h(s["other_hours"])}') for c, s in cats]
 
     machines = sorted(data["by_machine"].items(), key=lambda kv: -kv[1]["hours"])
     machine_rows = [[html.escape(data["names"].get(r, str(r))), str(s["sessions"]), str(len(s["people"])),
                      h(s["hours"]), h(s["active"])] for r, s in machines]
 
-    days = " · ".join(f'{WEEKDAYS[d]} {h(data["by_day"].get(d, 0.0))}' for d in range(7))
-
-    notes = ['Tour a První projekty: rezervace ve stavu „proběhla“ v Reeniu. Školení: datum absolvování ve Fabmanu.']
+    notes = ['Tour a První projekty: rezervace ve stavu „proběhla“ v Reeniu. Školení: datum absolvování ve Fabmanu.',
+             'Funnel: člověk je ten, kdo Tour rezervoval, a jeho e-mail z Reenia se dohledá ve Fabmanu. Registrace = '
+             'má účet ve Fabmanu, členství = placený balíček (i jednodenní přístup) od dne Tour dál.'
+             + (f' {fun["companions"]} dalších lidí přišlo s nimi ve skupině, ve funnelu nejsou.'
+                if fun["companions"] else "")
+             + (f' {fun["no_email"]} z nich nemá v Reeniu e-mail, ve Fabmanu je dohledat nejde.'
+                if fun["no_email"] else "")]
 
     if acq["unchecked"]:
         notes.append("V Reeniu zůstalo ve stavu „nová“ (nikdo neodbavil): " + ", ".join(
-            f'{html.escape(label)} {n}' for label, n in acq["unchecked"]) + " - v číslech výše to není.")
+            f'{html.escape(label)} {n}' for label, n in acq["unchecked"]) + " – v číslech výše to není.")
 
     notes += [
-             '* Lektoři (např. První projekty CNC) se do Fabmanu přihlašují za projekty členů, proto se jejich čas '
-             'počítá jako využití členy.',
-             '„Přihlášeno“ je doba od přihlášení po odhlášení stroje. „Řezalo/tisklo“ je doba, kdy stroj podle '
-             'Fabmanu pracoval. Lasery Speedy 300 a 400 a 3D skener práci Fabmanu nehlásí, mají tam 0.']
+        '* Lektoři (např. První projekty CNC) se do Fabmanu přihlašují za projekty členů, proto se jejich čas '
+        'počítá jako využití členy.',
+        '„Přihlášeno“ je doba od přihlášení po odhlášení stroje. „Řezalo/tisklo“ je doba, kdy stroj podle '
+        'Fabmanu pracoval. Lasery Speedy 300 a 400 a 3D skener práci Fabmanu nehlásí, mají tam 0.']
 
     if data["left_on"]:
         notes.append(f'{data["left_on"]}× zůstal stroj přihlášený přes {MAX_SESSION_HOURS:g} h (zapomenuté '
-                     f'odhlášení, výpadek proudu) - v hodinách to není.')
+                     f'odhlášení, výpadek proudu) – v hodinách to není.')
 
-    body = f'''<div style="font-family:Segoe UI,Arial,sans-serif;color:#1a1a1a;max-width:680px">
-<h2 style="margin:0 0 4px">FabLab týden</h2>
-<p style="margin:0 0 20px;color:#666">{span}</p>
-<h3 style="margin:0 0 6px">Akvizice</h3>
-<p style="font-size:16px;margin:0 0 6px"><b>{tours} lidí</b> prošlo Tour{change(tours, tours_prev)}</p>
-{table(["", "Lidí"], acq_rows)}
-<p style="margin:-16px 0 24px;color:#666;font-size:13px">{trained}</p>
-<h3 style="margin:0 0 6px">Využití strojů</h3>
-<p style="font-size:16px;margin:0 0 6px"><b>{h(t["hours"])}</b> na strojích{change(t["hours"], p["hours"])}</p>
-<p style="margin:0 0 6px">{t["sessions"]} sezení, {len(t["people"])} lidí{change(len(t["people"]), len(p["people"]))}</p>
-<p style="margin:0 0 20px;color:#666;font-size:13px">{days}</p>
-<h3 style="margin:0">Kdo</h3>
-{groups}
-<h3 style="margin:0">Podle typu stroje</h3>
-{table(["", "Sezení", "Lidí", "Přihlášeno", "Členové a lektoři", "Tým", "Ostatní"], cat_rows)}
-<h3 style="margin:0">Podle stroje</h3>
+    body = f'''<div style="background:#ffffff;padding:8px 0">
+<div style="font-family:Segoe UI,Arial,sans-serif;color:{INK};max-width:680px;margin:0 auto;line-height:1.4">
+<p style="margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:{ACCENT};font-weight:700">FabLab Brno</p>
+<h2 style="margin:0 0 2px;font-size:24px">Týden v dílně</h2>
+<p style="margin:0 0 20px;color:{MUTED}">{span}</p>
+{tiles}
+{heading("Akvizice", funnel_note)}
+{funnel(fun)}
+{heading("Tento týden", "Odbavení v Reeniu a dokončená školení ve Fabmanu.")}
+{bar_rows(week_rows)}
+{heading("Využití strojů podle dní", f"{t['sessions']} sezení, přihlášeno {h(t['hours'])}.")}
+{day_chart(data["by_day"])}
+{heading("Kdo stroje používal", "Hodiny přihlášení, pod tím počet lidí.")}
+{bar_rows(group_rows)}
+{heading("Podle typu stroje")}
+{bar_rows(cat_rows)}
+{heading("Podle stroje")}
 {table(["", "Sezení", "Lidí", "Přihlášeno", "Řezalo/tisklo"], machine_rows)}
-<p style="font-size:12px;color:#666;line-height:1.5">{"<br>".join(notes)}</p>
-</div>'''
+<p style="font-size:11px;color:{MUTED};line-height:1.5;border-top:1px solid {LINE};padding-top:12px">{"<br>".join(notes)}</p>
+</div></div>'''
 
     return subject, body
 
@@ -356,12 +545,16 @@ def usage_report(now: datetime = None) -> None:
     start, end = report_week(now)
     data = collect(start, end, groups, names)
     previous = collect(*report_week(now, 2), groups, names)
-    acq = acquisition(members, courses, start, end)
-    acq_prev = acquisition(members, courses, *report_week(now, 2))
-    subject, body = render(start, end, data, previous, acq, acq_prev)
+    # One Reenio read covers the funnel window, which includes the report week and the one before it
+    reservations = reenio_reservations(min(end - timedelta(weeks=FUNNEL_WEEKS), report_week(now, 2)[0]), end)
+    acq = acquisition(members, courses, reservations, start, end)
+    acq_prev = acquisition(members, courses, reservations, *report_week(now, 2))
+    fun = tour_funnel(members, [r for r in reservations if parse_dt(r["start"]) >= end - timedelta(weeks=FUNNEL_WEEKS)])
+    subject, body = render(start, end, data, previous, acq, acq_prev, fun)
 
     print(f'Usage report: {subject} | {len(MEMBER_PACKAGES)} paid packages, {len(INTERNAL_PACKAGES)} team packages, '
-          f'{len(LECTOR_MEMBERS)} lecturers | left on {data["left_on"]}')
+          f'{len(LECTOR_MEMBERS)} lecturers | left on {data["left_on"]} | funnel {fun["tour"]} > '
+          f'{fun["registered"]} > {fun["paid"]}')
 
     if HTML_OUT:
         with open(HTML_OUT, "w", encoding="utf-8") as f:
