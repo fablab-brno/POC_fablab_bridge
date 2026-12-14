@@ -306,13 +306,17 @@ def trainings(members: List[Dict], courses: Dict[int, str], start: datetime, end
 
 def memberships(members: List[Dict], packages: Dict[int, str], start: datetime, end: datetime) -> Dict:
     """
-    Per kind of paid membership: members holding it on the week's last day, of them new (not holding it the day
-    before the week) and members who held it the day before the week and no longer do. Day passes are counted as
-    sold in the week instead. Mistr and Tovaryš are one kind across JIC and KUMST; Učedník is split by place.
+    Per kind of paid membership: packages held on the week's last day, of them new (not held the day before the
+    week) and packages held the day before the week and no longer held. A member pays for every package they hold,
+    so one holding two (Učedník JIC and Učedník KUMST, an upgrade whose old package has not run out yet) counts twice
+    and the rows add up to the total of memberships; the number of people holding them is shown beside it. Day passes
+    are counted as sold in the week instead. Mistr and Tovaryš are one kind across JIC and KUMST; Učedník is split by
+    place.
     """
     before = (start - timedelta(days=1)).astimezone(PRAGUE).date().isoformat()
     first = start.astimezone(PRAGUE).date().isoformat()
     last = (end - timedelta(seconds=1)).astimezone(PRAGUE).date().isoformat()
+    # kind -> {(member id, package id)}; a renewal of the same package is still one membership
     held_end, held_before = defaultdict(set), defaultdict(set)
     day_passes = 0
 
@@ -329,18 +333,21 @@ def memberships(members: List[Dict], packages: Dict[int, str], start: datetime, 
                 continue
 
             if since <= last and (until is None or until >= last):
-                held_end[kind].add(m["id"])
+                held_end[kind].add((m["id"], mp["package"]))
             if since <= before and (until is None or until >= before):
-                held_before[kind].add(m["id"])
+                held_before[kind].add((m["id"], mp["package"]))
 
     kinds = [k for k in MEMBERSHIP_ORDER if k in held_end or k in held_before] \
         + sorted(k for k in set(held_end) | set(held_before) if k not in MEMBERSHIP_ORDER)
+    all_end, all_before = set().union(*held_end.values()), set().union(*held_before.values())
 
     return {
         "kinds": [(k, len(held_end[k]), len(held_end[k] - held_before[k]), len(held_before[k] - held_end[k]))
                   for k in kinds],
-        "total": len(set().union(*held_end.values())) if held_end else 0,
-        "total_before": len(set().union(*held_before.values())) if held_before else 0,
+        "total": len(all_end),
+        "total_before": len(all_before),
+        "people": len({member for member, _ in all_end}),
+        "people_before": len({member for member, _ in all_before}),
         "day_passes": day_passes,
     }
 
@@ -522,8 +529,8 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
                    for kind, n, joined, left in mem["kinds"]]
     day_passes = f'Jednodenní přístup: <b>{mem["day_passes"]}</b> prodaných ' \
                  f'<span style="color:{MUTED}">(týden předtím {mem_prev["day_passes"]})</span>'
-    member_note = f'Aktivní placená členství k {last.day}. {last.month}. – celkem {mem["total"]} lidí ' \
-                  f'(týden předtím {mem["total_before"]}).'
+    member_note = f'Aktivní placená členství k {last.day}. {last.month}. – celkem {mem["total"]} členství ' \
+                  f'u {mem["people"]} lidí (týden předtím {mem["total_before"]} u {mem["people_before"]} lidí).'
 
     group_rows = [(GROUP_LABELS[g], t[f'{g}_hours'], h(t[f'{g}_hours']), f'{len(t[f"{g}_people"])} lidí')
                   for g in GROUPS]
@@ -550,8 +557,9 @@ def render(start: datetime, end: datetime, data: Dict, previous: Dict, acq: Dict
             f'{html.escape(label)} {n}' for label, n in acq["unchecked"]) + " – v číslech výše to není.")
 
     notes += [
-        'Členství: placené balíčky ve Fabmanu; Mistr a Tovaryš za JIC i KUMST dohromady. „Přibylo“ jsou lidé, kteří ho na začátku '
-        'týdne neměli, „ubylo“ lidé, kteří ho měli a na konci týdne už ne. Přechod mezi druhy se počítá u obou.',
+        'Členství: placené balíčky ve Fabmanu; Mistr a Tovaryš za JIC i KUMST dohromady. Kdo platí víc balíčků '
+        'najednou, počítá se u každého z nich. „Přibylo“ jsou balíčky, které na začátku týdne neběžely, „ubylo“ ty, '
+        'které běžely a na konci týdne už ne. Přechod mezi druhy se počítá u obou.',
         'Lektoři se do Fabmanu přihlašují i za projekty členů, jejich čas je u týmu.',
         '„Přihlášeno“ je doba od přihlášení po odhlášení stroje. „Řezalo/tisklo“ je doba, kdy stroj podle '
         'Fabmanu pracoval. Lasery Speedy 300 a 400 a 3D skener práci Fabmanu nehlásí, mají tam 0.']
